@@ -853,8 +853,8 @@ th.sortable.asc .sarrow,th.sortable.desc .sarrow{opacity:1;color:var(--green);}
       <button class="btn btn-blue btn-sm" onclick="showPage('excelimport')">رفتن به ورود اکسل ←</button>
     </div>
     <div class="dr-row">
-      <div class="dr-stat"><div class="dr-stat-val" id="dr-total">0</div><div class="dr-stat-label">تولید ماه (kg)</div></div>
-      <div class="dr-stat"><div class="dr-stat-val" id="dr-waste-total" style="color:var(--red)">0</div><div class="dr-stat-label">ضایعات ماه (kg)</div></div>
+      <div class="dr-stat"><div class="dr-stat-val" id="dr-total">0</div><div class="dr-stat-label" id="dr-total-label">تولید ماه (kg)</div></div>
+      <div class="dr-stat"><div class="dr-stat-val" id="dr-waste-total" style="color:var(--red)">0</div><div class="dr-stat-label" id="dr-waste-label">ضایعات ماه (kg)</div></div>
       <div class="dr-stat"><div class="dr-stat-val" id="dr-eff" style="color:var(--yellow)">0%</div><div class="dr-stat-label">راندمان</div></div>
     </div>
     <div class="card">
@@ -878,6 +878,7 @@ th.sortable.asc .sarrow,th.sortable.desc .sarrow{opacity:1;color:var(--green);}
           <option value="صبح">صبح</option><option value="عصر">عصر</option><option value="شب">شب</option>
         </select></div>
       </div>
+      <div id="dr-count" style="font-size:12px;color:var(--text3);margin:-4px 0 8px"></div>
       <div class="tbl-wrap"><table>
         <thead><tr><th>تاریخ</th><th>شیفت</th><th>خط</th><th>تولید</th><th>ضایعات</th><th>اپراتور</th><th>وضعیت</th><th class="act-col">عملیات</th></tr></thead>
         <tbody id="dailyTBody"></tbody>
@@ -2568,9 +2569,26 @@ const DataService={
   async init(){ /* Supabase client از قبل توی sb ساخته شده، نیاز به کار اضافه نیست */ return true; },
   async getAll(store){
     const table=TABLE_MAP[store]||store;
-    const {data,error}=await sb.from(table).select('*');
-    if(error){console.error('getAll error',store,error);toast('خطا در خواندن '+store+': '+error.message,'error');return [];}
-    return (data||[]).map(row=>{
+    // ============================================================
+    // سوپابیس در هر درخواست حداکثر ۱۰۰۰ ردیف می‌دهد (تنظیم Max Rows).
+    // قبلا یک select ساده می‌زدیم، پس از ۱۸۸۳ گزارش تولید فقط ۱۰۰۰ تا
+    // می‌آمد و جمع‌ها، نمودار و شمارش «تایید شده» روی ۱۰۰۰ گیر می‌کرد.
+    // حالا صفحه‌به‌صفحه همه را می‌خوانیم. ترتیب ثابت (order) لازم است،
+    // وگرنه صفحه‌ها ممکن است ردیف تکراری یا جاافتاده بدهند.
+    // ============================================================
+    const PAGE=1000, keyField=KEY_FIELD_MAP[store]||'id';
+    let all=[], from=0;
+    for(;;){
+      const {data,error}=await sb.from(table).select('*')
+        .order(keyField,{ascending:true}).range(from,from+PAGE-1);
+      if(error){console.error('getAll error',store,error);toast('خطا در خواندن '+store+': '+error.message,'error');return [];}
+      const batch=data||[];
+      all=all.concat(batch);
+      if(batch.length<PAGE)break;        // صفحه ناقص = آخرین صفحه
+      from+=PAGE;
+      if(from>500000){console.warn('getAll: سقف محافظ',store);break;}
+    }
+    return all.map(row=>{
       const camel=objToCamel(row);
       if(store==='settings'){return {id:camel.key,value:camel.value};}
       if(store==='users'){return {...camel,passHash:undefined};}
@@ -6415,12 +6433,8 @@ function printGoodsRequest(id){
 let lastFilteredDailyReports=[];
 function renderDailyReports(){
   updateInboxBadge();
-  const curJM=jNowMonthKey();
-  const m=dailyReports.filter(r=>jMonthKeyOf(r.date)===curJM);
-  const tp=m.reduce((s,r)=>s+r.production,0);const tw=m.reduce((s,r)=>s+r.waste,0);const eff=tp+tw>0?Math.round(tp/(tp+tw)*100):0;
   const s=id=>document.getElementById(id);
-  if(s('dr-total'))s('dr-total').textContent=fmtNum(tp);if(s('dr-waste-total'))s('dr-waste-total').textContent=fmtNum(tw);if(s('dr-eff'))s('dr-eff').textContent=eff+'%';
-  const tb=document.getElementById('dailyTBody');if(!tb)return;
+  const tb=document.getElementById('dailyTBody');
   const ed=canEdit('daily');
   const from=s('dr-filter-from')?.value, to=s('dr-filter-to')?.value, statusF=s('dr-filter-status')?.value, shiftF=s('dr-filter-shift')?.value;
   let list=[...dailyReports];
@@ -6430,6 +6444,30 @@ function renderDailyReports(){
   if(shiftF)list=list.filter(r=>r.shift===shiftF);
   const sorted=list.sort((a,b)=>new Date(b.date)-new Date(a.date));
   lastFilteredDailyReports=sorted;
+  // ============================================================
+  // اعداد بالای صفحه باید همان چیزی را بگویند که در جدول دیده می‌شود.
+  // قبلا همیشه کل ماه را جمع می‌زدند و فیلترها را نادیده می‌گرفتند،
+  // برای همین با جدول و نمودار نمی‌خواندند. حالا اگر فیلتری فعال باشد
+  // جمعِ همان فیلتر را نشان می‌دهند و برچسب هم عوض می‌شود.
+  // ============================================================
+  // اعداد همیشه جمعِ دقیقا همان ردیف‌هایی است که جدول نشان می‌دهد،
+  // تا هیچ‌وقت با جدول و نمودار اختلاف نداشته باشد.
+  const anyFilter=!!(from||to||statusF||shiftF);
+  const tp=sorted.reduce((x,r)=>x+(r.production||0),0);
+  const tw=sorted.reduce((x,r)=>x+(r.waste||0),0);
+  const eff=tp+tw>0?Math.round(tp/(tp+tw)*100):0;
+  if(s('dr-total'))s('dr-total').textContent=fmtNum(tp);
+  if(s('dr-waste-total'))s('dr-waste-total').textContent=fmtNum(tw);
+  if(s('dr-eff'))s('dr-eff').textContent=eff+'%';
+  const lblP=s('dr-total-label'), lblW=s('dr-waste-label');
+  if(lblP)lblP.textContent=anyFilter?'تولید فیلترشده (kg)':'تولید کل (kg)';
+  if(lblW)lblW.textContent=anyFilter?'ضایعات فیلترشده (kg)':'ضایعات کل (kg)';
+  const cntEl=s('dr-count');
+  if(cntEl)cntEl.textContent=sorted.length?(sorted.length>100
+      ? 'نمایش ۱۰۰ ردیف از '+fmtNum(sorted.length)+' ردیف — اعداد بالا روی همه‌ی '+fmtNum(sorted.length)+' ردیف حساب شده'
+      : fmtNum(sorted.length)+' ردیف')
+    :'ردیفی با این فیلتر نیست';
+  if(!tb)return;
   tb.innerHTML=sorted.slice(0,100).map(r=>{
     const canAct=canActOnDaily(r);
     const isOwner=currentUser&&r.submittedBy===currentUser.id;
