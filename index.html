@@ -2365,6 +2365,26 @@ function jalaliToGregorian(jy,jm,jd){
 const JMONTHS=['فروردین','اردیبهشت','خرداد','تیر','مرداد','شهریور','مهر','آبان','آذر','دی','بهمن','اسفند'];
 const JDAYS=['ش','ی','د','س','چ','پ','ج'];
 function todayJalali(){const d=new Date();return gregorianToJalali(d.getFullYear(),d.getMonth()+1,d.getDate());}
+// ============================================================
+// «این ماه» و «سال جاری» باید شمسی حساب شوند، نه میلادی.
+// قبلا با getMonth() میلادی حساب می‌شد؛ چون ماه شمسی وسط ماه میلادی
+// شروع می‌شود، رکورد تازه‌ای که کاربر ثبت می‌کرد بیرون از بازه می‌افتاد
+// و اعداد خلاصه تغییر نمی‌کرد — انگار ذخیره نشده.
+// ============================================================
+function jMonthKeyOf(iso){
+  const p=String(iso||'').slice(0,10).split('-').map(Number);
+  if(p.length<3||!p[0])return '';
+  const [jy,jm]=gregorianToJalali(p[0],p[1],p[2]);
+  return jy+'-'+String(jm).padStart(2,'0');
+}
+function jNowMonthKey(){const [jy,jm]=todayJalali();return jy+'-'+String(jm).padStart(2,'0');}
+function jShiftMonthKey(key,delta){
+  let [y,m]=String(key).split('-').map(Number);
+  m+=delta;
+  while(m<1){m+=12;y--;}
+  while(m>12){m-=12;y++;}
+  return y+'-'+String(m).padStart(2,'0');
+}
 function isoToJalaliStr(iso){if(!iso)return'';const parts=String(iso).slice(0,10).split('-').map(Number);if(parts.length<3||!parts[0])return'';const[gy,gm,gd]=parts;const[y,m,dd]=gregorianToJalali(gy,gm,gd);return`${y}/${String(m).padStart(2,'0')}/${String(dd).padStart(2,'0')}`;}
 function jalaliStrToIso(js){if(!js)return'';const[y,m,d]=js.split('/').map(Number);if(!y||!m||!d)return'';const[gy,gm,gd]=jalaliToGregorian(y,m,d);return`${gy}-${String(gm).padStart(2,'0')}-${String(gd).padStart(2,'0')}`;}
 function jIsLeap(jy){const r=jy%33;return[1,5,9,13,17,22,26,30].includes(r);}
@@ -3808,7 +3828,8 @@ function renderMgmtWorkflowCard(){
   // ---------- ردیف دوم: KPI محاسبه‌شده ----------
   const kpiRow=document.getElementById('mgmtKpiRow2');
   const now=new Date();
-  const thisMonth=(d)=>{const dt=new Date(d);return dt.getMonth()===now.getMonth()&&dt.getFullYear()===now.getFullYear();};
+  const curJMkpi=jNowMonthKey();
+  const thisMonth=(d)=>jMonthKeyOf(d)===curJMkpi;
   const totalThisMonth=[...dailyReports,...goodsRequests,...customFormRecords].filter(r=>thisMonth(r.createdAt||r.date||r.reqDate)).length;
   const totalAll=dailyReports.length+goodsRequests.length+customFormRecords.length;
   const totalRejected=drRejected+grRejected+cfRejected;
@@ -3894,12 +3915,12 @@ function renderMgmtWorkflowCard(){
   // ---------- مقایسه دوره‌ای: این ماه vs ماه قبل ----------
   const compareRow=document.getElementById('mgmtCompareRow');
   if(compareRow){
-    const lastMonthDate=new Date(now.getFullYear(),now.getMonth()-1,1);
-    const inMonth=(d,ref)=>{const dt=new Date(d);return dt.getMonth()===ref.getMonth()&&dt.getFullYear()===ref.getFullYear();};
+    const thisJM=jNowMonthKey(), lastJM=jShiftMonthKey(thisJM,-1);
+    const inMonth=(d,ref)=>jMonthKeyOf(d)===ref;
     const sumField=(list,ref,field)=>list.filter(r=>inMonth(r.date,ref)).reduce((s,r)=>s+(r[field]||0),0);
-    const prodThis=sumField(dailyReports,now,'production'), prodLast=sumField(dailyReports,lastMonthDate,'production');
-    const wasteThis=sumField(dailyReports,now,'waste'), wasteLast=sumField(dailyReports,lastMonthDate,'waste');
-    const downThis=sumField(dailyReports,now,'downtime')+productionStops.filter(r=>inMonth(r.stopDate,now)).reduce((s,r)=>s+(r.durationMin||0),0), downLast=sumField(dailyReports,lastMonthDate,'downtime')+productionStops.filter(r=>inMonth(r.stopDate,lastMonthDate)).reduce((s,r)=>s+(r.durationMin||0),0);
+    const prodThis=sumField(dailyReports,thisJM,'production'), prodLast=sumField(dailyReports,lastJM,'production');
+    const wasteThis=sumField(dailyReports,thisJM,'waste'), wasteLast=sumField(dailyReports,lastJM,'waste');
+    const downThis=sumField(dailyReports,thisJM,'downtime')+productionStops.filter(r=>inMonth(r.stopDate,thisJM)).reduce((s,r)=>s+(r.durationMin||0),0), downLast=sumField(dailyReports,lastJM,'downtime')+productionStops.filter(r=>inMonth(r.stopDate,lastJM)).reduce((s,r)=>s+(r.durationMin||0),0);
     const pctChange=(a,b)=>b>0?Math.round((a-b)/b*100):(a>0?100:0);
     const trendArrow=v=>v>0?`<span style="color:var(--red)">▲ ${v}%</span>`:v<0?`<span style="color:var(--green)">▼ ${Math.abs(v)}%</span>`:'—';
     compareRow.innerHTML=`
@@ -3934,7 +3955,7 @@ function renderMgmtWorkflowCard(){
     }
   }
 }
-function monthActual(){const n=new Date();return dailyReports.filter(r=>{const d=new Date(r.date);return d.getMonth()===n.getMonth()&&d.getFullYear()===n.getFullYear();}).reduce((s,r)=>s+(r.production||0),0);}
+function monthActual(){const cur=jNowMonthKey();return dailyReports.filter(r=>jMonthKeyOf(r.date)===cur).reduce((s,r)=>s+(r.production||0),0);}
 function drawGauge(id,pct){const c=document.getElementById(id);if(!c)return;const ctx=c.getContext('2d');const cx=60,cy=70,r=50;ctx.clearRect(0,0,120,120);ctx.beginPath();ctx.arc(cx,cy,r,Math.PI,2*Math.PI);ctx.strokeStyle='rgba(255,255,255,.1)';ctx.lineWidth=12;ctx.stroke();const a=Math.PI+(Math.min(pct,100)/100)*Math.PI;const clr=pct<40?'#FF4D6D':pct<75?'#FFB800':'#10D970';ctx.beginPath();ctx.arc(cx,cy,r,Math.PI,a);ctx.strokeStyle=clr;ctx.lineWidth=12;ctx.lineCap='round';ctx.stroke();ctx.fillStyle='#EEF2FF';ctx.font='bold 18px JetBrains Mono';ctx.textAlign='center';ctx.fillText((pct||0)+'%',cx,cy+8);}
 async function saveTarget(){monthlyTarget=parseFloat(document.getElementById('targetInput').value)||1000000;try{await DataService.put('settings',{id:'monthlyTarget',value:monthlyTarget});}catch(e){return;}updateDash();updateTargetGauge();toast('هدف ذخیره شد');}
 
@@ -4175,9 +4196,9 @@ function dashPreset(p){
   else if(p==='yesterday'){const y=iso(new Date(Date.now()-864e5));setDashDates(y,y);}
   else if(p==='7')setDashDates(iso(new Date(Date.now()-6*864e5)),today);
   else if(p==='30')setDashDates(iso(new Date(Date.now()-29*864e5)),today);
-  else if(p==='month')setDashDates(iso(new Date(now.getFullYear(),now.getMonth(),1)),today);
-  else if(p==='lastmonth'){const s=new Date(now.getFullYear(),now.getMonth()-1,1);const e=new Date(now.getFullYear(),now.getMonth(),0);setDashDates(iso(s),iso(e));}
-  else if(p==='year')setDashDates(iso(new Date(now.getFullYear(),0,1)),today);
+  else if(p==='month'){const [jy,jm]=todayJalali();const [f]=jMonthRangeIso(jy,jm);setDashDates(f,today);}
+  else if(p==='lastmonth'){const [ly,lm]=jShiftMonthKey(jNowMonthKey(),-1).split('-').map(Number);const [f,t]=jMonthRangeIso(ly,lm);setDashDates(f,t);}
+  else if(p==='year'){const [jy]=todayJalali();const [f]=jYearRangeIso(jy);setDashDates(f,today);}
   else setDashDates('','');
   document.querySelectorAll('#dashPresets button').forEach(b=>b.classList.toggle('btn-green',b.dataset.p===p));
   updateDash();
@@ -6394,8 +6415,8 @@ function printGoodsRequest(id){
 let lastFilteredDailyReports=[];
 function renderDailyReports(){
   updateInboxBadge();
-  const n=new Date();
-  const m=dailyReports.filter(r=>{const d=new Date(r.date);return d.getMonth()===n.getMonth()&&d.getFullYear()===n.getFullYear();});
+  const curJM=jNowMonthKey();
+  const m=dailyReports.filter(r=>jMonthKeyOf(r.date)===curJM);
   const tp=m.reduce((s,r)=>s+r.production,0);const tw=m.reduce((s,r)=>s+r.waste,0);const eff=tp+tw>0?Math.round(tp/(tp+tw)*100):0;
   const s=id=>document.getElementById(id);
   if(s('dr-total'))s('dr-total').textContent=fmtNum(tp);if(s('dr-waste-total'))s('dr-waste-total').textContent=fmtNum(tw);if(s('dr-eff'))s('dr-eff').textContent=eff+'%';
