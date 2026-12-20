@@ -132,17 +132,90 @@ function fa_num(float|int|string|null $n, int $dec = 0): string {
     return number_format((float)$n, $dec);
 }
 
-function range_days(int $days): array {
-    $to   = gmdate('Y-m-d');
-    $from = gmdate('Y-m-d', strtotime("-$days days"));
-    return [$from, $to];
+// ------------------------------------------------- تقویم شمسی و بازه‌ها
+// همان الگوریتمی که خود سامانه و ربات تلگرام به کار می‌برند، تا اعداد یکی باشد.
+const JMONTHS = ['فروردین','اردیبهشت','خرداد','تیر','مرداد','شهریور',
+                 'مهر','آبان','آذر','دی','بهمن','اسفند'];
+
+function g2j(int $gy, int $gm, int $gd): array {
+    $gdm = [0,31,59,90,120,151,181,212,243,273,304,334];
+    if ($gy > 1600) { $jy = 979; $gy -= 1600; } else { $jy = 0; $gy -= 621; }
+    $gy2  = ($gm > 2) ? ($gy + 1) : $gy;
+    $days = (365 * $gy) + intdiv($gy2 + 3, 4) - intdiv($gy2 + 99, 100)
+          + intdiv($gy2 + 399, 400) - 80 + $gd + $gdm[$gm - 1];
+    $jy += 33 * intdiv($days, 12053); $days %= 12053;
+    $jy += 4  * intdiv($days, 1461);  $days %= 1461;
+    if ($days > 365) { $jy += intdiv($days - 1, 365); $days = ($days - 1) % 365; }
+    if ($days < 186) { $jm = 1 + intdiv($days, 31);        $jd = 1 + ($days % 31); }
+    else             { $jm = 7 + intdiv($days - 186, 30);  $jd = 1 + (($days - 186) % 30); }
+    return [$jy, $jm, $jd];
 }
 
-function rep_production(array $u, int $days): string {
+function j2g(int $jy, int $jm, int $jd): array {
+    if ($jy > 979) { $gy = 1600; $jy -= 979; } else { $gy = 621; }
+    $days = (365 * $jy) + (intdiv($jy, 33) * 8) + intdiv(($jy % 33) + 3, 4)
+          + 78 + $jd + (($jm < 7) ? ($jm - 1) * 31 : (($jm - 7) * 30) + 186);
+    $gy += 400 * intdiv($days, 146097); $days %= 146097;
+    if ($days > 36524) { $days--; $gy += 100 * intdiv($days, 36524); $days %= 36524;
+                         if ($days >= 365) $days++; }
+    $gy += 4 * intdiv($days, 1461); $days %= 1461;
+    if ($days > 365) { $gy += intdiv($days - 1, 365); $days = ($days - 1) % 365; }
+    $gd = $days + 1;
+    $sal = [0,31,((($gy % 4 === 0) && ($gy % 100 !== 0)) || ($gy % 400 === 0)) ? 29 : 28,
+            31,30,31,30,31,31,30,31,30,31];
+    for ($gm = 0; $gm < 13; $gm++) { if ($gd <= $sal[$gm]) break; $gd -= $sal[$gm]; }
+    return [$gy, $gm, $gd];
+}
+
+/** یک تاریخ میلادی ISO را به رشته‌ی شمسی تبدیل می‌کند */
+function j_str(?string $iso): string {
+    $p = explode('-', substr((string)$iso, 0, 10));
+    if (count($p) < 3) return (string)$iso;
+    [$jy, $jm, $jd] = g2j((int)$p[0], (int)$p[1], (int)$p[2]);
+    return sprintf('%04d/%02d/%02d', $jy, $jm, $jd);
+}
+
+function iso_of(array $g): string { return sprintf('%04d-%02d-%02d', $g[0], $g[1], $g[2]); }
+
+/** «امروز» به وقت تهران، نه UTC — وگرنه هر شب ۳٫۵ ساعت روز قبل گزارش می‌شد */
+function today_iso(): string {
+    return (new DateTimeImmutable('now', new DateTimeZone('Asia/Tehran')))->format('Y-m-d');
+}
+
+function shift_iso(string $iso, int $days): string {
+    return (new DateTimeImmutable($iso, new DateTimeZone('UTC')))
+        ->modify(($days >= 0 ? '+' : '') . $days . ' days')->format('Y-m-d');
+}
+
+/** بازه‌ی چند روز گذشته (شامل امروز) */
+function range_days(int $days): array {
+    $to = today_iso();
+    return [shift_iso($to, -($days - 1)), $to, $days . ' روز اخیر'];
+}
+
+/** بازه‌ی ماه شمسی جاری: از اول ماه تا امروز */
+function range_jmonth(): array {
+    $to = today_iso();
+    $p  = explode('-', $to);
+    [$jy, $jm] = g2j((int)$p[0], (int)$p[1], (int)$p[2]);
+    return [iso_of(j2g($jy, $jm, 1)), $to, 'این ماه (' . JMONTHS[$jm - 1] . ' ' . $jy . ')'];
+}
+
+/** سطر «بازه» که زیر عنوان هر گزارش می‌آید */
+function range_line(array $r): string {
+    return "<i>" . j_str($r[0]) . ' تا ' . j_str($r[1]) . "</i>\n";
+}
+
+/** $days = null یعنی ماه شمسی جاری (پیش‌فرض، هم‌خوان با سامانه و ربات تلگرام) */
+function pick_range(?int $days): array {
+    return $days === null ? range_jmonth() : range_days($days);
+}
+
+function rep_production(array $u, ?int $days = null): string {
     if (!has_page_perm(['daily'], 'production', 'view', $u)) {
         return '⛔ به گزارش تولید دسترسی ندارید.';
     }
-    [$from, $to] = range_days($days);
+    [$from, $to, $label] = pick_range($days);
     $st = db()->prepare(
         'SELECT COUNT(*) AS n, COALESCE(SUM(production),0) AS prod,
                 COALESCE(SUM(waste),0) AS waste
@@ -159,7 +232,8 @@ function rep_production(array $u, int $days): string {
     $waste = (float)($r['waste'] ?? 0);
     $rate  = ($prod + $waste) > 0 ? $waste / ($prod + $waste) * 100 : 0;
 
-    $t = "📈 <b>گزارش تولید</b> ({$days} روز اخیر)\n";
+    $t  = "📈 <b>گزارش تولید</b> — {$label}\n";
+    $t .= range_line([$from, $to]);
     $t .= "━━━━━━━━━━━━━━━\n";
     $t .= "تعداد گزارش : " . fa_num($r['n'] ?? 0) . "\n";
     $t .= "تولید کل    : " . fa_num($prod, 1) . " کیلوگرم\n";
@@ -175,21 +249,24 @@ function rep_production(array $u, int $days): string {
     return $t;
 }
 
-function rep_stops(array $u, int $days): string {
+function rep_stops(array $u, ?int $days = null): string {
     if (!has_page_perm(['stops'], 'production', 'view', $u)) {
         return '⛔ به گزارش توقفات دسترسی ندارید.';
     }
-    [$from, $to] = range_days($days);
+    [$from, $to, $label] = pick_range($days);
     $st = db()->prepare(
         'SELECT stop_type, COUNT(*) AS n, COALESCE(SUM(duration_min),0) AS m
          FROM production_stops WHERE stop_date BETWEEN ? AND ?
          GROUP BY stop_type ORDER BY m DESC');
     $st->execute([$from, $to]);
     $rows = $st->fetchAll();
-    if (!$rows) return "⛔ <b>توقفات</b>\nدر این بازه توقفی ثبت نشده.";
+    if (!$rows) {
+        return "⛔ <b>توقفات</b> — {$label}\n" . range_line([$from, $to])
+             . "در این بازه توقفی ثبت نشده.";
+    }
 
     $tot = array_sum(array_map(fn($r) => (float)$r['m'], $rows));
-    $t = "⛔ <b>توقفات</b> ({$days} روز اخیر)\n━━━━━━━━━━━━━━━\n";
+    $t  = "⛔ <b>توقفات</b> — {$label}\n" . range_line([$from, $to]) . "━━━━━━━━━━━━━━━\n";
     $t .= "مجموع: " . fa_num($tot) . " دقیقه (" . fa_num($tot / 60, 1) . " ساعت)\n\n";
     foreach ($rows as $r) {
         $t .= "• " . ($r['stop_type'] ?: '—') . ' : ' . fa_num($r['m']) . " دقیقه (" . $r['n'] . " مورد)\n";
@@ -216,11 +293,11 @@ function rep_inventory(array $u): string {
     return $t;
 }
 
-function rep_sales(array $u, int $days): string {
+function rep_sales(array $u, ?int $days = null): string {
     if (!has_page_perm(['sales', 'sales_orders'], 'sales', 'view', $u)) {
         return '⛔ به گزارش فروش دسترسی ندارید.';
     }
-    [$from, $to] = range_days($days);
+    [$from, $to, $label] = pick_range($days);
     $st = db()->prepare(
         'SELECT COUNT(*) AS n, COALESCE(SUM(total),0) AS t, COALESCE(SUM(paid),0) AS p
          FROM invoices WHERE invoice_date BETWEEN ? AND ?');
@@ -228,7 +305,8 @@ function rep_sales(array $u, int $days): string {
     $r = $st->fetch() ?: [];
     $tot  = (float)($r['t'] ?? 0);
     $paid = (float)($r['p'] ?? 0);
-    return "💰 <b>گزارش فروش</b> ({$days} روز اخیر)\n━━━━━━━━━━━━━━━\n"
+    return "💰 <b>گزارش فروش</b> — {$label}\n" . range_line([$from, $to])
+         . "━━━━━━━━━━━━━━━\n"
          . 'تعداد فاکتور : ' . fa_num($r['n'] ?? 0) . "\n"
          . 'مبلغ کل      : ' . fa_num($tot) . " ﷼\n"
          . 'دریافت‌شده   : ' . fa_num($paid) . " ﷼\n"
@@ -241,12 +319,24 @@ function rep_treasury(array $u): string {
     }
     $t = "🏦 <b>خزانه</b>\n━━━━━━━━━━━━━━━\n";
     $acc = db()->query(
-        'SELECT name, kind, COALESCE(opening_balance,0) AS b FROM treasury_accounts
+        'SELECT id, name, kind, COALESCE(opening_balance,0) AS b FROM treasury_accounts
          WHERE active = ' . bool_sql(true) . ' ORDER BY name')->fetchAll();
-    foreach ($acc as $a) {
-        $t .= '• ' . $a['name'] . ' (' . ($a['kind'] === 'bank' ? 'بانک' : 'صندوق') . ') : '
-            . fa_num($a['b']) . " ﷼\n";
+    // گردش هر حساب: دریافت مثبت، پرداخت منفی — مانده‌ی افتتاحیه به تنهایی مانده‌ی امروز نیست
+    $mov = [];
+    foreach (db()->query(
+        'SELECT treasury_account_id AS a, direction AS d, COALESCE(SUM(amount),0) AS s
+         FROM treasury_transactions GROUP BY treasury_account_id, direction')->fetchAll() as $m) {
+        $k = (string)($m['a'] ?? '');
+        $mov[$k] = ($mov[$k] ?? 0) + ((string)$m['d'] === 'receipt' ? 1 : -1) * (float)$m['s'];
     }
+    $sum = 0.0;
+    foreach ($acc as $a) {
+        $bal  = (float)$a['b'] + ($mov[(string)$a['id']] ?? 0);
+        $sum += $bal;
+        $t .= '• ' . $a['name'] . ' (' . ($a['kind'] === 'bank' ? 'بانک' : 'صندوق') . ') : '
+            . fa_num($bal) . " ﷼\n";
+    }
+    if ($acc) $t .= 'جمع کل : ' . fa_num($sum) . " ﷼\n";
     $ch = db()->query(
         "SELECT status, COUNT(*) AS n, COALESCE(SUM(amount),0) AS s
          FROM treasury_checks GROUP BY status")->fetchAll();
@@ -272,7 +362,8 @@ function rep_hr(array $u): string {
          WHERE att_date BETWEEN ? AND ? GROUP BY status');
     $att->execute([$from, $to]);
     $t = "👥 <b>منابع انسانی</b>\n━━━━━━━━━━━━━━━\n";
-    $t .= 'پرسنل فعال : ' . fa_num($emp['n'] ?? 0) . "\n\n<b>حضور (۷ روز):</b>\n";
+    $t .= 'پرسنل فعال : ' . fa_num($emp['n'] ?? 0) . "\n\n"
+        . "<b>حضور (۷ روز گذشته):</b>\n" . range_line([$from, $to]);
     $lbl = ['present' => 'حاضر', 'absent' => 'غایب', 'leave' => 'مرخصی', 'mission' => 'ماموریت'];
     foreach ($att->fetchAll() as $r) {
         $t .= '• ' . ($lbl[$r['status']] ?? $r['status']) . ' : ' . $r['n'] . "\n";
@@ -281,8 +372,9 @@ function rep_hr(array $u): string {
 }
 
 function rep_today(array $u): string {
-    $t = "📊 <b>خلاصه امروز</b>\n━━━━━━━━━━━━━━━\n";
-    $today = gmdate('Y-m-d');
+    $today = today_iso();                  // به وقت تهران، نه UTC
+    $t  = "📊 <b>خلاصه امروز</b> — " . j_str($today) . "\n";
+    $t .= "━━━━━━━━━━━━━━━\n";
 
     if (has_page_perm(['daily'], 'production', 'view', $u)) {
         $st = db()->prepare(
@@ -298,11 +390,16 @@ function rep_today(array $u): string {
         $st->execute([$today]);
         $t .= '⛔ توقف : ' . fa_num($st->fetch()['m'] ?? 0) . " دقیقه\n";
     }
-    // کارهای در انتظار تایید این کاربر
-    $pend = db()->prepare(
-        "SELECT COUNT(*) AS n FROM daily_reports WHERE status = 'submitted'");
-    $pend->execute();
-    $t .= "\n⏳ در انتظار تایید : " . fa_num($pend->fetch()['n'] ?? 0) . " گزارش تولید\n";
+    // صف تایید فقط برای کسی که به گزارش تولید دسترسی دارد
+    if (has_page_perm(['daily'], 'production', 'view', $u)) {
+        $pend = db()->prepare(
+            "SELECT COUNT(*) AS n FROM daily_reports WHERE status = 'submitted'");
+        $pend->execute();
+        $t .= "\n⏳ در انتظار تایید : " . fa_num($pend->fetch()['n'] ?? 0) . " گزارش تولید\n";
+    }
+    if ($t === "📊 <b>خلاصه امروز</b> — " . j_str($today) . "\n━━━━━━━━━━━━━━━\n") {
+        $t .= "برای هیچ بخشی دسترسی گزارش ندارید.\n";
+    }
     return $t;
 }
 
@@ -391,24 +488,30 @@ function handle(string $chatId, string $text, mixed $msgId): void {
 
     // ---- گزارش‌ها ----
     $answer = match (true) {
-        str_contains($text, 'تولید')   => rep_production($u, 7),
-        str_contains($text, 'توقف')    => rep_stops($u, 7),
+        $text === '/tolid7'            => rep_production($u, 7),
+        $text === '/forush7'           => rep_sales($u, 7),
+        str_contains($text, 'تولید')   => rep_production($u),
+        str_contains($text, 'توقف')    => rep_stops($u),
         str_contains($text, 'انبار')   => rep_inventory($u),
-        str_contains($text, 'فروش')    => rep_sales($u, 30),
+        str_contains($text, 'فروش')    => rep_sales($u),
         str_contains($text, 'خزانه')   => rep_treasury($u),
         str_contains($text, 'پرسنل')   => rep_hr($u),
         str_contains($text, 'امروز')   => rep_today($u),
-        $text === '/tolid'             => rep_production($u, 7),
+        $text === '/tolid'             => rep_production($u),
         $text === '/anbar'             => rep_inventory($u),
-        $text === '/forush'            => rep_sales($u, 30),
+        $text === '/forush'            => rep_sales($u),
         $text === '/khazane'           => rep_treasury($u),
         $text === '/manabe'            => rep_hr($u),
         $text === '/help' || $text === 'راهنما' =>
             "🌿 <b>راهنمای سبزینه</b>\n\n"
             . "از دکمه‌های پایین استفاده کنید یا این دستورها را بفرستید:\n"
-            . "/tolid — گزارش تولید\n/anbar — وضعیت انبار\n"
-            . "/forush — گزارش فروش\n/khazane — خزانه\n"
-            . "/manabe — منابع انسانی\n/logout — خروج",
+            . "/tolid — گزارش تولید (ماه شمسی جاری)\n"
+            . "/tolid7 — گزارش تولید ۷ روز اخیر\n"
+            . "/anbar — وضعیت انبار\n"
+            . "/forush — گزارش فروش (ماه شمسی جاری)\n"
+            . "/forush7 — گزارش فروش ۷ روز اخیر\n"
+            . "/khazane — خزانه\n/manabe — منابع انسانی\n/logout — خروج\n\n"
+            . "<i>بازه‌ها بر پایه‌ی تقویم شمسی و وقت تهران است، مثل خود سامانه.</i>",
         default => "متوجه نشدم 🤔\nاز دکمه‌های پایین استفاده کنید یا /help را بزنید.",
     };
 
